@@ -5,13 +5,14 @@ see their hit frames, open the video, or permanently delete video + frames.
     python viewer.py --out output            # then open http://127.0.0.1:8765
 Only listens on 127.0.0.1. Reads results.csv fresh on every refresh; never rewrites it (a run may be using it).
 """
-import argparse, csv, json, os, secrets, subprocess, sys, time
+import argparse, csv, json, os, re, secrets, subprocess, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 import wildlife as W
 
+DT_RE = re.compile(r"(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})")
 TOKEN = secrets.token_hex(16)
 OUT: Path
 THR = 0.6
@@ -31,11 +32,13 @@ def load_clips():
         if not hs:
             continue
         hs.sort(key=lambda r: float(r["timestamp_s"]))
+        m = DT_RE.search(p.name)                                       # recording time from the file name
+        dt = f"{m.group(1)} {m.group(2).replace('-', ':')}" if m else ""
         clips.append(dict(
-            id=v, name=p.name, folder=p.parent.name, tags=W.clip_tags(rs, THR), size=p.stat().st_size,
+            id=v, dt=dt, name=p.name, folder=p.parent.name, tags=W.clip_tags(rs, THR), size=p.stat().st_size,
             mtime=p.stat().st_mtime,
             frames=[dict(file=r["frame_file"], t=r["timestamp"], conf=float(r["confidence"]), what=r["what"]) for r in hs]))
-    clips.sort(key=lambda c: c["name"])
+    clips.sort(key=lambda c: (c["dt"], c["name"]))
     return clips
 
 
@@ -79,7 +82,11 @@ figcaption{font-size:13px;color:#bbb;padding:3px 2px}
 <header>
  <button id=prev>&larr; Prev</button><button id=next>Next &rarr;</button>
  <span id=pos class=muted></span>
- <input id=q placeholder="filter: bird, jay, hedgehog, person, camera..." size=34>
+ <input id=q placeholder="filter: bird, jay, hedgehog, person..." size=28>
+ <select id=cam><option value="">All cameras</option></select>
+ Last <input id=days type=number min=1 style="width:4em"> days
+ or <input id=from type=date> to <input id=to type=date>
+ <button id=clr>Clear</button>
  <button id=open>Open video (O)</button><button id=copy>Copy path (C)</button>
  <button class=del id=del>Delete video + frames (Del)</button><span id=msg></span>
 </header>
@@ -90,16 +97,22 @@ const TOKEN="__TOKEN__";let all=[],list=[],i=0;
 const $=id=>document.getElementById(id);
 function say(t,bad){$("msg").textContent=t;$("msg").style.color=bad?"#f88":"#8f8"}
 async function load(keepId){
-  all=await (await fetch("/api/clips")).json();filter(keepId)}
+  all=await (await fetch("/api/clips")).json();
+  const cur=$("cam").value;
+  $("cam").innerHTML='<option value="">All cameras</option>'+[...new Set(all.map(c=>c.folder))].sort().map(f=>`<option>${f}</option>`).join("");
+  $("cam").value=cur;filter(keepId)}
 function filter(keepId){
   const q=$("q").value.toLowerCase().trim();
-  list=all.filter(c=>!q||(c.name+" "+c.folder+" "+c.tags.join(" ")+" "+c.frames.map(f=>f.what).join(" ")).toLowerCase().includes(q));
+  const cam=$("cam").value,d=parseInt($("days").value),fr=$("from").value,to=$("to").value;
+  let lo=fr,hi=to;
+  if(d>0){const t=new Date();t.setDate(t.getDate()-d);lo=t.toLocaleDateString("sv");hi=""}   // last X days, counted from today
+  list=all.filter(c=>(!cam||c.folder===cam)&&(!lo||c.dt.slice(0,10)>=lo)&&(!hi||c.dt.slice(0,10)<=hi)).filter(c=>!q||(c.name+" "+c.folder+" "+c.tags.join(" ")+" "+c.frames.map(f=>f.what).join(" ")).toLowerCase().includes(q));
   const k=keepId?list.findIndex(c=>c.id===keepId):-1;i=k>=0?k:Math.min(i,Math.max(list.length-1,0));show()}
 function show(){
   const c=list[i];$("pos").textContent=list.length?`${i+1} / ${list.length}`:"0 / 0";
   if(!c){$("title").textContent="No clips";$("meta").textContent="";$("frames").innerHTML="";return}
   $("title").innerHTML=c.tags.map(t=>`<span class=tag>${t}</span>`).join("")+c.name;
-  $("meta").textContent=`${c.folder} · ${(c.size/1e6).toFixed(1)} MB · ${new Date(c.mtime*1000).toLocaleString()}`;
+  $("meta").textContent=`${c.dt} · ${c.folder} · ${(c.size/1e6).toFixed(1)} MB · ${new Date(c.mtime*1000).toLocaleString()}`;
   $("frames").innerHTML=c.frames.map(f=>`<figure><img src="/frame/${encodeURIComponent(f.file)}"><figcaption>${f.t} · ${f.conf.toFixed(2)} · ${f.what.replace(/</g,"&lt;")}</figcaption></figure>`).join("");
   document.querySelectorAll("figure img").forEach(im=>im.onclick=()=>{$("bigimg").src=im.src;$("big").style.display="flex"});
   say("")}
@@ -115,9 +128,12 @@ async function del(){
   if(r.error){say(r.error,true);return}
   all=all.filter(x=>x.id!==c.id);filter();say(`Deleted (${r.removed} files)`)}
 $("prev").onclick=()=>{if(i>0){i--;show()}};$("next").onclick=()=>{if(i<list.length-1){i++;show()}};
-$("open").onclick=openV;$("copy").onclick=copyP;$("del").onclick=del;$("q").oninput=()=>{i=0;filter()};
+$("open").onclick=openV;$("copy").onclick=copyP;$("del").onclick=del;$("q").oninput=$("cam").onchange=$("from").onchange=$("to").onchange=()=>{i=0;filter()};
+$("days").oninput=()=>{if($("days").value){$("from").value=$("to").value=""}i=0;filter()};
+$("from").addEventListener("change",()=>{$("days").value=""});$("to").addEventListener("change",()=>{$("days").value=""});
+$("clr").onclick=()=>{$("q").value=$("cam").value=$("days").value=$("from").value=$("to").value="";i=0;filter()};
 $("big").onclick=()=>$("big").style.display="none";
-document.onkeydown=e=>{if(e.target.id==="q")return;
+document.onkeydown=e=>{if(["INPUT","SELECT"].includes(e.target.tagName))return;
   if(e.key==="ArrowRight"||e.key==="d")$("next").click();else if(e.key==="ArrowLeft"||e.key==="a")$("prev").click();
   else if(e.key==="o")openV();else if(e.key==="c")copyP();else if(e.key==="Delete")del();else if(e.key==="Escape")$("big").style.display="none"};
 load();
