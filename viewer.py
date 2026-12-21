@@ -88,12 +88,14 @@ figcaption{font-size:13px;color:#bbb;padding:3px 2px}
  or <input id=from type=date> to <input id=to type=date>
  <button id=clr>Clear</button>
  <button id=open>Open video (O)</button><button id=copy>Copy path (C)</button>
- <button class=del id=del>Delete video + frames (Del)</button><span id=msg></span>
+ <button id=mark>Mark (Space)</button><button id=markall>Mark all shown</button><button id=unmark>Unmark all</button>
+ <button class=del id=delm>Delete marked (0)</button>
+ <button class=del id=del>Delete this one (Del)</button><span id=msg></span>
 </header>
 <main><div class=title id=title>Loading...</div><div id=meta class=muted></div><div class=frames id=frames></div></main>
 <div class=big id=big><img id=bigimg></div>
 <script>
-const TOKEN="__TOKEN__";let all=[],list=[],i=0;
+const TOKEN="__TOKEN__";let all=[],list=[],i=0;const marked=new Set();
 const $=id=>document.getElementById(id);
 function say(t,bad){$("msg").textContent=t;$("msg").style.color=bad?"#f88":"#8f8"}
 async function load(keepId){
@@ -111,7 +113,9 @@ function filter(keepId){
 function show(){
   const c=list[i];$("pos").textContent=list.length?`${i+1} / ${list.length}`:"0 / 0";
   if(!c){$("title").textContent="No clips";$("meta").textContent="";$("frames").innerHTML="";return}
-  $("title").innerHTML=c.tags.map(t=>`<span class=tag>${t}</span>`).join("")+c.name;
+  $("delm").textContent=`Delete marked (${marked.size})`;$("mark").textContent=marked.has(c.id)?"Unmark (Space)":"Mark (Space)";
+  document.body.style.boxShadow=marked.has(c.id)?"inset 0 0 0 4px #d9a400":"none";
+  $("title").innerHTML=(marked.has(c.id)?"<span class=tag style='background:#d9a400;color:#000'>MARKED</span>":"")+c.tags.map(t=>`<span class=tag>${t}</span>`).join("")+c.name;
   $("meta").textContent=`${c.dt} · ${c.folder} · ${(c.size/1e6).toFixed(1)} MB · ${new Date(c.mtime*1000).toLocaleString()}`;
   $("frames").innerHTML=c.frames.map(f=>`<figure><img src="/frame/${encodeURIComponent(f.file)}"><figcaption>${f.t} · ${f.conf.toFixed(2)} · ${f.what.replace(/</g,"&lt;")}</figcaption></figure>`).join("");
   document.querySelectorAll("figure img").forEach(im=>im.onclick=()=>{$("bigimg").src=im.src;$("big").style.display="flex"});
@@ -126,8 +130,18 @@ async function del(){
   if(!confirm(`PERMANENTLY delete this video and its ${c.frames.length} frame(s)?\n\n${c.name}`))return;
   const r=await post("/api/delete",c);
   if(r.error){say(r.error,true);return}
-  all=all.filter(x=>x.id!==c.id);filter();say(`Deleted (${r.removed} files)`)}
+  marked.delete(c.id);all=all.filter(x=>x.id!==c.id);filter();say(`Deleted (${r.removed} files)`)}
 $("prev").onclick=()=>{if(i>0){i--;show()}};$("next").onclick=()=>{if(i<list.length-1){i++;show()}};
+function toggleMark(){const c=list[i];if(!c)return;marked.has(c.id)?marked.delete(c.id):marked.add(c.id);show()}
+async function delMarked(){
+  const ids=[...marked];if(!ids.length){say("Nothing marked",true);return}
+  if(!confirm(`PERMANENTLY delete ${ids.length} marked video(s) and all their frames?`))return;
+  const r=await fetch("/api/delete_many",{method:"POST",headers:{"X-Token":TOKEN,"Content-Type":"application/json"},body:JSON.stringify({ids})});
+  if(!r.ok){say(await r.text(),true);return}
+  const j=await r.json();ids.forEach(x=>marked.delete(x));
+  const gone=new Set(ids);all=all.filter(c=>!gone.has(c.id));filter();say(`Deleted ${j.deleted} clips (${j.files} files)`+(j.failed?`, ${j.failed} failed`:""),!!j.failed)}
+$("mark").onclick=toggleMark;$("delm").onclick=delMarked;
+$("markall").onclick=()=>{list.forEach(c=>marked.add(c.id));show()};$("unmark").onclick=()=>{marked.clear();show()};
 $("open").onclick=openV;$("copy").onclick=copyP;$("del").onclick=del;$("q").oninput=$("cam").onchange=$("from").onchange=$("to").onchange=()=>{i=0;filter()};
 $("days").oninput=()=>{if($("days").value){$("from").value=$("to").value=""}i=0;filter()};
 $("from").addEventListener("change",()=>{$("days").value=""});$("to").addEventListener("change",()=>{$("days").value=""});
@@ -135,7 +149,7 @@ $("clr").onclick=()=>{$("q").value=$("cam").value=$("days").value=$("from").valu
 $("big").onclick=()=>$("big").style.display="none";
 document.onkeydown=e=>{if(["INPUT","SELECT"].includes(e.target.tagName))return;
   if(e.key==="ArrowRight"||e.key==="d")$("next").click();else if(e.key==="ArrowLeft"||e.key==="a")$("prev").click();
-  else if(e.key==="o")openV();else if(e.key==="c")copyP();else if(e.key==="Delete")del();else if(e.key==="Escape")$("big").style.display="none"};
+  else if(e.key===" "){e.preventDefault();toggleMark();if(i<list.length-1){i++;show()}}else if(e.key==="o")openV();else if(e.key==="c")copyP();else if(e.key==="Delete")del();else if(e.key==="Escape")$("big").style.display="none"};
 load();
 </script>"""
 
@@ -176,7 +190,21 @@ class H(BaseHTTPRequestHandler):
         if not self._host_ok() or self.headers.get("X-Token") != TOKEN:
             return self._send(403, "forbidden", "text/plain")
         try:
-            vid = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)))).get("id", "")
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            if self.path == "/api/delete_many":
+                known = {r["video"] for r in W.load_rows(OUT)}
+                ok = fail = files = 0
+                for v in body.get("ids", []):
+                    if v not in known:
+                        fail += 1
+                        continue
+                    try:
+                        files += len(delete_clip(v))
+                        ok += 1
+                    except Exception:
+                        fail += 1
+                return self._send(200, json.dumps({"deleted": ok, "failed": fail, "files": files}))
+            vid = body.get("id", "")
             if not any(r["video"] == vid for r in W.load_rows(OUT)):      # only clips listed in results.csv
                 return self._send(404, "unknown clip", "text/plain")
             if self.path == "/api/path":
