@@ -166,7 +166,9 @@ def make_client(env_name="GEMINI_API_KEY"):
     if not key:
         return None
     from google import genai
-    return genai.Client(api_key=key)
+    from google.genai import types
+    # 60 s per request: a request that hangs (dropped connection) must fail and be retried, not block forever
+    return genai.Client(api_key=key, http_options=types.HttpOptions(timeout=60_000))
 
 
 class Limiter:
@@ -222,6 +224,9 @@ def classify(client, jpg: Path, prompt, res, limiter):
                 time.sleep(min(5 * 2 ** attempt, 60))
             else:
                 raise
+        except Exception as e:                                  # timeouts / dropped connections: wait and retry
+            print(f"  network/API error ({type(e).__name__}), retrying ...")
+            time.sleep(min(5 * 2 ** attempt, 60))
     raise RuntimeError("gave up after repeated API errors")
 
 
@@ -465,7 +470,7 @@ def cmd_review(a):
 
 # ----------------------------------------------------------------------------- tag (rename clips with animals)
 BIRD_RE = re.compile(r"\b(bird|dove|pigeon|bulbul|sparrow|hoopoe|owl|crow|finch|robin|starling|swallow|chicken|hen|duck|"
-                     r"parrot|myna|thrush|warbler|wagtail|sunbird|weaver|francolin|guineafowl|hornbill|heron|kingfisher|jay|magpie|"
+                     r"parrot|myna|thrush|warbler|wagtail|sunbird|weaver|francolin|guineafowl|hornbill|heron|kingfisher|jay|magpie|tit|blackbird|"
                      r"quail|raven|eagle|falcon|hawk|kite|swift|bunting|lark|oriole|babbler|dove)s?\b")
 LIZARD_RE = re.compile(r"\b(lizard|gecko|skink|chameleon|agama|anole)s?\b")
 PERSON_RE = re.compile(r"\b(person|people|man|woman|human|child|boy|girl|gardener)\b")
@@ -490,7 +495,7 @@ _GENERIC = {"bird", "birds", "lizard", "lizards", "animal", "animals", "mammal",
             "something", "thing", "person", "people", "man", "woman", "human", "child", "boy", "girl", "figure"}
 
 
-_NOISE = {"leg", "persons", "feeder", "cage", "food", "trap", "tail", "paw", "lens", "branch", "branche", "right", "left", "side", "wing", "head",
+_NOISE = {"bath", "dish", "part", "flight", "container", "water", "eye", "off", "foreground", "black", "back", "edge", "top", "ground", "leg", "persons", "feeder", "cage", "food", "trap", "tail", "paw", "lens", "branch", "branche", "right", "left", "side", "wing", "head",
           "ground", "tree", "bowl", "bush", "wall", "fence", "grass", "plant", "pot", "leaf", "frame", "image", "camera",
           "insect", "fly", "flie", "bug", "moth", "spider", "butterfly", "bee", "ant", "dust", "reflection", "shadow"}
 
