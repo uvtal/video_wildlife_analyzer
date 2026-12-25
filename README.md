@@ -25,3 +25,9 @@ Keys: arrows/A/D move, O open, C copy path, Del delete. Listens on localhost onl
 
 ## Setup
 Python 3.12, `pip install -r requirements.txt`, ffmpeg available (uses `ffmpeg` on PATH, else AgentDVR's bundled one; override with the `FFMPEG` env var).
+
+## Daily session + public report
+`session.py` = scan new clips, delete empty ones, tag animal clips, build a counts-only report and publish it
+(GitHub contents API, `GITHUB_REPORT_TOKEN`) to a GitHub Pages repo (`WILDLIFE_REPORT_REPO`, default `uvtal/wildlife-reports`).
+`schedule_task.bat` creates the daily 07:00 Windows task. Needs a normal (python.org) Python: the Microsoft Store Python
+cannot be started from Task Scheduler.
